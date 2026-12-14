@@ -1,5 +1,0 @@
-Metadata-Version: 2.1
-Name: HMMSTR
-Version: 0.1.3
-Summary: "HMMSTR is a bioinformatics software package for calling tandem reapeat copy number from raw, long-read, sequencing reads."
-Requires-Python: >=3.8.17

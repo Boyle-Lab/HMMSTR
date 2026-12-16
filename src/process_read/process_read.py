@@ -7,6 +7,21 @@ from importlib_resources import files
 
 #custom imports
 from process_vit_res.process_vit_res import *
+_FA_CACHE = {}
+
+def _read_flanks(path):
+    """Records of a flank FASTA, read once per path (re-read if the file changes)."""
+    from os import stat
+    st = stat(path)
+    key = (path, st.st_mtime_ns, st.st_size)
+    recs = _FA_CACHE.get(key)
+    if recs is None:
+        recs = [(n, sq) for n, sq, _ in mappy.fastx_read(path)]
+        if len(_FA_CACHE) > 8:
+            _FA_CACHE.clear()
+        _FA_CACHE[key] = recs
+    return recs
+
 class Process_Read:
 
     def __init__(self, header, seq, cutoff=30, mode = "map-ont", out = ".", k = None, w = None, use_full_seq = False):
@@ -47,7 +62,9 @@ class Process_Read:
         prefix_dict = {"name":[],"prefix_start":[],"prefix_end":[],"prefix_mapq":[],"strand":[],"alignment_length":[]}
         suffix_dict = {"name":[],"suffix_start":[],"suffix_end":[],"suffix_mapq":[],"strand":[],"alignment_length":[]}
 
-        for name, seq,qual in mappy.fastx_read(self.prefix_fa):
+        for name, seq in _read_flanks(self.prefix_fa):
+            if target is not None and name != target:
+                continue
             for hit in aligner.map(seq):
                 if hit.mapq < self.cutoff:
                     continue
@@ -63,7 +80,9 @@ class Process_Read:
                 prefix_dict["alignment_length"].append(hit.blen)
 
         #align_suffixes
-        for name, seq,qual in mappy.fastx_read(self.suffix_fa):
+        for name, seq in _read_flanks(self.suffix_fa):
+            if target is not None and name != target:
+                continue
             for hit in aligner.map(seq):
                 if hit.mapq < self.cutoff:
                     continue

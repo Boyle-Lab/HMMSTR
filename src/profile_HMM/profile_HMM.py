@@ -88,7 +88,7 @@ class ProfileHMM:
             else:
                 repeat_probs = None
         #Initialize empty matrices A, E, and I
-        A = defaultdict(dict)
+        A = defaultdict(lambda: defaultdict(float)) #sparse: absent transitions read as 0.0
         E = defaultdict(dict)
         I = {}
         hidden_states = []
@@ -120,10 +120,9 @@ class ProfileHMM:
 
         hidden_states.append('E') #end node
 
-        # Initialize all transitions to 0
+        # Transitions not set below are 0.0 (rows are created on demand)
         for item in hidden_states:
-            for next_item in hidden_states:
-                A[item][next_item] = 0.0
+            A[item]
 
         #initialize start state
         for item in hidden_states:
@@ -361,10 +360,16 @@ class ProfileHMM:
             outfile.write("A:\n")
             #loop across A to get transition matrix
             #use hidden states order since states were added in order of graph
+            index = {state: i for i, state in enumerate(hidden_states)}
+            zero_cell = "0.0 "
             for curr_key in hidden_states:
-                for curr_item in hidden_states: #loop across all keys in the inner dictionary
-                    outfile.write(str(A[curr_key][curr_item])+ " ")
-                outfile.write("\n")
+                cells = [zero_cell] * len(hidden_states)
+                for curr_item, value in A[curr_key].items(): #only the non-default entries
+                    i = index.get(curr_item)
+                    if i is not None:
+                        cells[i] = str(value) + " "
+                cells.append("\n")
+                outfile.write("".join(cells))
             #write out the emission probability matrix
             outfile.write("B:\n")
             for curr_key in hidden_states:

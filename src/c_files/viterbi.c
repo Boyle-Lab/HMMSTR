@@ -120,6 +120,7 @@ void ViterbiLog(HMM *phmm, int T, int *O, double **delta, int **psi,int **traceb
         int     maxvalind;
         double  maxval, val,val2,deletion,regular; //val2,deletion,and regular added to account for deltions
 				double  **biot;
+				double  *logBlank;
 		int	RM1, RD1; // booleans for RDn case
 		int continue_update, stop_early, next_del, curr_del; // for RDn updating loop
 
@@ -133,10 +134,24 @@ void ViterbiLog(HMM *phmm, int T, int *O, double **delta, int **psi,int **traceb
 		}
 
 	biot = dmatrix(1, phmm->N, 1, T);
+	{
+	/* log of each distinct emission once: N*(M+1) logs instead of N*T */
+	double *logB = (double *) malloc((size_t) (phmm->N + 1) * (phmm->M + 1) * sizeof(double));
+	logBlank = (double *) malloc((phmm->N + 1) * sizeof(double));
+	for (i = 1; i <= phmm->N; i++) {
+		for (k = 0; k <= phmm->M; k++)
+			logB[(size_t) i * (phmm->M + 1) + k] = log(phmm->B[i][k]);
+		logBlank[i] = log(phmm->B[i][blank_index]);
+	}
 	for (i = 1; i <= phmm->N; i++)
 		for (t = 1; t <= T; t++) {
-			biot[i][t] = log(phmm->B[i][O[t]]);
+			if (O[t] >= 0 && O[t] <= phmm->M)
+				biot[i][t] = logB[(size_t) i * (phmm->M + 1) + O[t]];
+			else
+				biot[i][t] = log(phmm->B[i][O[t]]);
 		}
+	free(logB);
+	}
         /* 1. Initialization  */
 
         for (i = 1; i <= phmm->N; i++) {
@@ -191,7 +206,7 @@ void ViterbiLog(HMM *phmm, int T, int *O, double **delta, int **psi,int **traceb
 				}
 			}
 			traceback_dir[t][j] = (maxval == val2 && val2 != -VITHUGE) ? 1 : 0;
-										deletion = maxval + log(phmm->B[j][blank_index]);
+										deletion = maxval + logBlank[j];
 										regular = maxval + biot[j][t];
 										if(deletion > regular){
 											delta[t][j] = deletion;
@@ -234,9 +249,9 @@ void ViterbiLog(HMM *phmm, int T, int *O, double **delta, int **psi,int **traceb
 					continue;
 				}
 				//check RD1
-				if ((delta[t][prefix_idx+3*(repeat_len-1)+1] + phmm->A[prefix_idx+3*(repeat_len-1)+1][8]) > (delta[t][8] - log(phmm->B[8][blank_index]))){
+				if ((delta[t][prefix_idx+3*(repeat_len-1)+1] + phmm->A[prefix_idx+3*(repeat_len-1)+1][8]) > (delta[t][8] - logBlank[8])){
 					//update RD1
-					delta[t][8] = delta[t][prefix_idx+3*(repeat_len-1)+1] + phmm->A[prefix_idx+3*(repeat_len-1)+1][8] + log(phmm->B[8][blank_index]);
+					delta[t][8] = delta[t][prefix_idx+3*(repeat_len-1)+1] + phmm->A[prefix_idx+3*(repeat_len-1)+1][8] + logBlank[8];
 					psi[t][8] = prefix_idx+3*(repeat_len-1)+1;
 					traceback_dir[t][8] = 1;
 
@@ -267,8 +282,8 @@ void ViterbiLog(HMM *phmm, int T, int *O, double **delta, int **psi,int **traceb
 							break;
 						}
 						//check if current deletion is optimal for next deletion
-						if((delta[t][l] + phmm->A[l][l+3]) > (delta[t][l+3] - log(phmm->B[l+3][blank_index]))){
-							delta[t][l+3] = delta[t][l] + phmm->A[l][l+3] + log(phmm->B[l+3][blank_index]);
+						if((delta[t][l] + phmm->A[l][l+3]) > (delta[t][l+3] - logBlank[l+3])){
+							delta[t][l+3] = delta[t][l] + phmm->A[l][l+3] + logBlank[l+3];
 							psi[t][l+3] = l;
 							traceback_dir[t][l+3] = 1;
 
@@ -286,7 +301,7 @@ void ViterbiLog(HMM *phmm, int T, int *O, double **delta, int **psi,int **traceb
 				}
         }
 
-	free(pstart); free(pidx); free(pdel);
+	free(pstart); free(pidx); free(pdel); free(logBlank);
 	}
 
         /* 3. Termination */

@@ -146,6 +146,86 @@ def read_model_params(input_file, param_type):
     param_dict = input_df.to_dict()
    return param_dict
 
+_SEQ_NORM_TABLE = bytearray(b"N" * 256)
+for _c in b"ACGT":
+  _SEQ_NORM_TABLE[_c] = _c
+  _SEQ_NORM_TABLE[_c + 32] = _c
+_SEQ_NORM_TABLE = bytes(_SEQ_NORM_TABLE)
+
+def _fasta_record_offsets(ref, chunk_size=1 << 26):
+  '''
+  Scan a plain-text FASTA once and return a list of (name, seq_start, seq_end) byte ranges,
+  one per record, in file order. Returns None if the file does not look like a plain FASTA.
+  '''
+  headers = []
+  with open(ref, "rb") as fh:
+    if fh.read(1) != b">":
+      return None
+    headers.append(0)
+    fh.seek(0)
+    pos = 0
+    prev = b""
+    while True:
+      chunk = fh.read(chunk_size)
+      if not chunk:
+        break
+      buf = prev + chunk
+      base = pos - len(prev)
+      i = buf.find(b"\n>")
+      while i != -1:
+        headers.append(base + i + 1)
+        i = buf.find(b"\n>", i + 1)
+      pos += len(chunk)
+      prev = chunk[-1:]
+    end_of_file = pos
+    records = []
+    for k, h in enumerate(headers):
+      fh.seek(h)
+      line = fh.readline()
+      seq_start = h + len(line)
+      name_fields = line[1:].split(None, 1)
+      name = name_fields[0].decode("latin-1") if name_fields else ""
+      seq_end = headers[k + 1] if k + 1 < len(headers) else end_of_file
+      records.append((name, seq_start, seq_end))
+  return records
+
+def _fetch_flanks(ref, requests):
+  '''
+  Slice sequences out of a FASTA without building a minimap2 index, mirroring mappy.Aligner.seq():
+  uppercase, non-ACGT -> N, the first record of a repeated name wins, and None for an empty slice
+  or an unknown name. requests is a list of (name, start, end). Returns a list of the same length,
+  or None when the file cannot be read this way (the caller then uses mappy).
+  '''
+  records = _fasta_record_offsets(ref)
+  if records is None:
+    return None
+  first = {}
+  for name, a, b in records:
+    first.setdefault(name, (a, b))
+  by_chrom = {}
+  for idx, (name, start, end) in enumerate(requests):
+    by_chrom.setdefault(name, []).append(idx)
+  out = [None] * len(requests)
+  with open(ref, "rb") as fh:
+    for name, idxs in by_chrom.items():
+      if name not in first:
+        continue
+      a, b = first[name]
+      fh.seek(a)
+      raw = fh.read(b - a)
+      seq = raw.translate(_SEQ_NORM_TABLE, b"\n\r")
+      del raw
+      L = len(seq)
+      for idx in idxs:
+        _, start, end = requests[idx]
+        if start < 0:
+          continue
+        end = min(end, L)
+        if end > start:
+          out[idx] = seq[start:end].decode("ascii")
+      del seq
+  return out
+
 def generate_input_sheet(coords_file, chrom_sizes_file, ref,flanking_length=200):
   '''
   Function to generate input sheet with the following info from 4 or 5 column bedfile with the following columns: chromosome, start, end, repeat motif, name
@@ -159,7 +239,6 @@ def generate_input_sheet(coords_file, chrom_sizes_file, ref,flanking_length=200)
     targets (DataFrame): pandas dataframe of targets with columns name, prefix, repeat, suffix
   '''
   #load reference genome
-  ref_aligner = mappy.Aligner(ref)
   #load chromosome sizes
   chrom_sizes = pd.read_csv(chrom_sizes_file, sep="\t",names=["chr","chr_length"])
   #load bedfile
@@ -184,11 +263,26 @@ def generate_input_sheet(coords_file, chrom_sizes_file, ref,flanking_length=200)
 
   #set up dictionary
   targets_dict = {"name":[],"prefix":[],"repeat":[],"suffix":[]}
-  for target in coords_final.itertuples():
+  rows = list(coords_final.itertuples())
+  requests = []
+  for target in rows:
+    requests.append((target.chr, target.prefix_start, target.start))
+    requests.append((target.chr, target.end, target.suffix_end))
+  seqs = None
+  try:
+    #coordinates must be finite integers for the direct FASTA slicing, otherwise use mappy as before
+    if all(np.isfinite(v) and int(v) == v for _, st, en in requests for v in (st, en)):
+      seqs = _fetch_flanks(ref, [(c, int(st), int(en)) for c, st, en in requests])
+  except OSError:
+    seqs = None
+  if seqs is None:
+    ref_aligner = mappy.Aligner(ref)
+    seqs = [ref_aligner.seq(name=c, start=st, end=en) for c, st, en in requests]
+  for i, target in enumerate(rows):
     targets_dict['name'].append(target.name)
-    targets_dict["prefix"].append(ref_aligner.seq(name=target.chr,start=target.prefix_start,end=target.start))
+    targets_dict["prefix"].append(seqs[2*i])
     targets_dict['repeat'].append(target.repeat)
-    targets_dict['suffix'].append(ref_aligner.seq(name=target.chr,start=target.end,end=target.suffix_end))
+    targets_dict['suffix'].append(seqs[2*i+1])
   
   #add check for regions with 'N' in the prefix/suffix, we don't want to include these since we can't build our model with them
   targets_df = pd.DataFrame(targets_dict)

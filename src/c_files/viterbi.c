@@ -10,6 +10,7 @@
  */
 
 #include <math.h>
+#include <stdlib.h>
 #include "hmm.h"
 #include "nrutil.h"
 #include <glib.h>
@@ -144,36 +145,52 @@ void ViterbiLog(HMM *phmm, int T, int *O, double **delta, int **psi,int **traceb
 								traceback_dir[1][i] = 0;
         }
 
-        /* 2. Recursion */
+	/* 2. Recursion */
 
-        for (t = 2; t <= T; t++) {
-                for (j = 1; j <= phmm->N; j++) {
-                        maxval = -VITHUGE;
-                        maxvalind = 1;
-												val2 = -VITHUGE;
-                        for (i = 1; i <= phmm->N; i++) {
-								
-								if ((i-2)%3 == 0 && (i !=phmm->N -1)){ //i is a deletion index, check the same level. this will not account for RDn yet
-									if((j-5)==i || (j-3)==i || (j-1)==i){
-										val2 = delta[t][i] + (phmm->A[i][j]);
-										val=val2;
-									}
-								}
-								else{ //i is not a deletion
-									val = delta[t-1][i] + (phmm->A[i][j]);
-								}
-                                if (val > maxval) {
-                                        maxval = val;
-                                        maxvalind = i;
-                                }
-																if (maxval == val2 && val2 !=-VITHUGE) {//track if we chose a deletion as our max value
-																	traceback_dir[t][j] = 1;
-																}
-		        									else{
-																traceback_dir[t][j] = 0;
-															}
-															//end of added traceback code
-														}
+	/* Predecessor lists per j, built once per call, ascending i: every non-deletion i
+	   with a finite log A[i][j], and the deletion candidates i in {j-5,j-3,j-1}
+	   (always visited, because they set val2 even when A is 0). Other i can never
+	   win the strict > comparison against maxval. */
+	{
+	int *pstart = (int *) malloc((phmm->N + 2) * sizeof(int));
+	int *pidx = (int *) malloc(((size_t) phmm->N * phmm->N + 1) * sizeof(int));
+	char *pdel = (char *) malloc(((size_t) phmm->N * phmm->N + 1) * sizeof(char));
+	int np = 0, n_i;
+	for (j = 1; j <= phmm->N; j++) {
+		pstart[j] = np;
+		for (i = 1; i <= phmm->N; i++) {
+			if ((i-2)%3 == 0 && (i != phmm->N -1)) {
+				if ((j-5)==i || (j-3)==i || (j-1)==i) {
+					pidx[np] = i; pdel[np] = 1; np++;
+				}
+			}
+			else if (phmm->A[i][j] > -VITHUGE) {
+				pidx[np] = i; pdel[np] = 0; np++;
+			}
+		}
+	}
+	pstart[phmm->N + 1] = np;
+
+	for (t = 2; t <= T; t++) {
+		for (j = 1; j <= phmm->N; j++) {
+			maxval = -VITHUGE;
+			maxvalind = 1;
+			val2 = -VITHUGE;
+			for (n_i = pstart[j]; n_i < pstart[j+1]; n_i++) {
+				i = pidx[n_i];
+				if (pdel[n_i]) {
+					val2 = delta[t][i] + (phmm->A[i][j]);
+					val = val2;
+				}
+				else {
+					val = delta[t-1][i] + (phmm->A[i][j]);
+				}
+				if (val > maxval) {
+					maxval = val;
+					maxvalind = i;
+				}
+			}
+			traceback_dir[t][j] = (maxval == val2 && val2 != -VITHUGE) ? 1 : 0;
 										deletion = maxval + log(phmm->B[j][blank_index]);
 										regular = maxval + biot[j][t];
 										if(deletion > regular){
@@ -268,6 +285,9 @@ void ViterbiLog(HMM *phmm, int T, int *O, double **delta, int **psi,int **traceb
 					}
 				}
         }
+
+	free(pstart); free(pidx); free(pdel);
+	}
 
         /* 3. Termination */
 
